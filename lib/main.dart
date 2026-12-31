@@ -30,7 +30,7 @@ class BinanceAllInOneApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Binance AI Radar Pro',
+      title: 'Binance Live BUY/SELL',
       theme: ThemeData.dark().copyWith(
         scaffoldBackgroundColor: const Color(0xFF0B0E11),
         colorScheme: const ColorScheme.dark(
@@ -49,6 +49,8 @@ class CoinAnalysis {
   final String signal;
   final Color color;
   final double rsi;
+  final double buyPercent;
+  final double sellPercent;
   final double stopLoss;
   final double takeProfit1;
   final double takeProfit2;
@@ -60,6 +62,8 @@ class CoinAnalysis {
     required this.signal,
     required this.color,
     required this.rsi,
+    required this.buyPercent,
+    required this.sellPercent,
     required this.stopLoss,
     required this.takeProfit1,
     required this.takeProfit2,
@@ -101,7 +105,7 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
   void initState() {
     super.initState();
     scanAllMarkets();
-    _timer = Timer.periodic(const Duration(seconds: 6), (_) => scanAllMarkets());
+    _timer = Timer.periodic(const Duration(seconds: 4), (_) => scanAllMarkets());
   }
 
   @override
@@ -147,7 +151,7 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
               item.signal != 'NEYTRAL') {
             _sendNotification(
               '${item.symbol} ($selectedTimeframe): ${item.signal}',
-              'Narx: \$${_formatPrice(item.price)} | TP: \$${_formatPrice(item.takeProfit1)} | SL: \$${_formatPrice(item.stopLoss)}',
+              'BUY: ${item.buyPercent.toStringAsFixed(0)}% | SELL: ${item.sellPercent.toStringAsFixed(0)}% | Narx: \$${_formatPrice(item.price)}',
             );
           }
           _lastNotifiedSignal[item.symbol] = item.signal;
@@ -160,7 +164,7 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
           marketData = updated;
           errorMessage = '';
         } else {
-          errorMessage = 'Ma\'lumot yuklanmadi. Internetni tekshiring.';
+          errorMessage = 'Binance bilan ulanib bo‘lmadi. Internetni tekshiring.';
         }
         isLoading = false;
       });
@@ -175,19 +179,45 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
 
   Future<CoinAnalysis?> _fetchPairAnalysis(String symbol) async {
     try {
-      final uri = Uri.parse(
+      final klineUri = Uri.parse(
         'https://binance.com',
       );
-      final res = await http.get(uri).timeout(const Duration(seconds: 7));
-      if (res.statusCode != 200) return null;
+      final depthUri = Uri.parse(
+        'https://binance.com',
+      );
 
-      final List<dynamic> raw = json.decode(res.body);
+      final responses = await Future.wait([
+        http.get(klineUri).timeout(const Duration(seconds: 7)),
+        http.get(depthUri).timeout(const Duration(seconds: 7)),
+      ]);
+
+      if (responses[0].statusCode != 200) return null;
+
+      final List<dynamic> raw = json.decode(responses[0].body);
       final List<double> highs =
           raw.map((e) => double.parse(e[2].toString())).toList();
       final List<double> lows =
           raw.map((e) => double.parse(e[3].toString())).toList();
       final List<double> closes =
           raw.map((e) => double.parse(e[4].toString())).toList();
+
+      // Order Book (Buy vs Sell hajmi) hisobi
+      double bidVol = 0.0;
+      double askVol = 0.0;
+      if (responses[1].statusCode == 200) {
+        final Map<String, dynamic> depth = json.decode(responses[1].body);
+        final List<dynamic> bids = depth['bids'] ?? [];
+        final List<dynamic> asks = depth['asks'] ?? [];
+        for (var b in bids) {
+          bidVol += double.parse(b[1].toString());
+        }
+        for (var a in asks) {
+          askVol += double.parse(a[1].toString());
+        }
+      }
+      final double totalVol = bidVol + askVol;
+      final double buyPct = totalVol > 0 ? (bidVol / totalVol) * 100 : 50.0;
+      final double sellPct = 100.0 - buyPct;
 
       final double lastPrice = closes.last;
       final double rsi = _calcRSI(closes, 14);
@@ -227,6 +257,12 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
         sellScore += 1;
       }
 
+      if (buyPct > 55) {
+        buyScore += 1;
+      } else if (sellPct > 55) {
+        sellScore += 1;
+      }
+
       String sig = 'NEYTRAL';
       Color col = const Color(0xFFF0B90B);
       bool strong = false;
@@ -262,6 +298,8 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
         signal: sig,
         color: col,
         rsi: rsi,
+        buyPercent: buyPct,
+        sellPercent: sellPct,
         stopLoss: max(0, sl),
         takeProfit1: max(0, tp1),
         takeProfit2: max(0, tp2),
@@ -306,45 +344,3 @@ class _MainTerminalScreenState extends State<MainTerminalScreen> {
     for (int i = closes.length - period; i < closes.length; i++) {
       final hl = highs[i] - lows[i];
       final hc = (highs[i] - closes[i - 1]).abs();
-      final lc = (lows[i] - closes[i - 1]).abs();
-      trSum += max(hl, max(hc, lc));
-    }
-    return trSum / period;
-  }
-
-  String _formatPrice(double p) {
-    if (p < 0.001) return p.toStringAsFixed(8);
-    if (p < 1) return p.toStringAsFixed(5);
-    if (p < 10) return p.toStringAsFixed(4);
-    return p.toStringAsFixed(2);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final activeCoin = marketData[focusedPair];
-
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          backgroundColor: const Color(0xFF181A20),
-          title: const Text(
-            'BINANCE PRO TERMINAL',
-            style: TextStyle(
-              color: Color(0xFFF0B90B),
-              fontWeight: FontWeight.bold,
-              fontSize: 17,
-            ),
-          ),
-          actions: [
-            IconButton(
-              tooltip: 'Bildirishnomalar',
-              icon: Icon(
-                notificationsEnabled
-                    ? Icons.notifications_active
-                    : Icons.notifications_off,
-                color: notificationsEnabled
-                    ? const Color(0xFF0ECB81)
-                    : Colors.grey,
-              ),
-              onPressed: () {
